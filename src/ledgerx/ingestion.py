@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +20,40 @@ from ledgerx.core import (
     _event_from_dict,
     _unique_object,
 )
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+
+class JournalBusyError(LedgerError):
+    """Another importer holds the journal's writer lock."""
+
+
+@contextmanager
+def _journal_writer(destination: Path) -> Iterator[None]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Replacement changes the journal's inode. Keep one stable lock file beside it.
+    lock_path = destination.with_name(destination.name + ".ledgerx.lock")
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if sys.platform == "win32":
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno in {errno.EACCES, errno.EAGAIN}:
+                raise JournalBusyError(
+                    "Another import is in progress. Try again after it finishes."
+                ) from error
+            raise
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def load_events(path: str | Path) -> tuple[list[Event], str]:
@@ -50,29 +88,30 @@ def ingest_journal(
 ) -> dict[str, Any]:
     """Verify, stage and publish a full batch; failed intake never publishes a prefix.
 
-    Only this call's private ledger is staged. A fully repeated batch does not
-    rewrite the file. Callers must ensure there is only one snapshot writer.
+    The writer lock covers the head check and the full read-to-replace sequence.
+    A fully repeated batch reuses the stored records without rewriting them.
     """
-    destination = Path(journal_path)
-    if destination.exists():
-        ledger = Ledger.load(destination, expected_head=expected_head)
-    else:
-        if expected_head is not None and expected_head != GENESIS_HASH:
-            raise IntegrityError("A new journal requires the genesis head checkpoint")
-        ledger = Ledger()
-    prior_head = ledger.head_hash
-    prior_count = len(ledger.records)
-    events, digest = load_events(event_path)
-    ledger.append_batch(events)
-    appended = len(ledger.records) - prior_count
-    report = {
-        "input_rows": len(events),
-        "appended_events": appended,
-        "reused_events": len(events) - appended,
-        "input_sha256": digest,
-        "previous_head": prior_head,
-        "ledger": ledger.summary(),
-    }
-    if appended:
-        ledger.save(destination)
-    return report
+    destination = Path(journal_path).resolve()
+    with _journal_writer(destination):
+        if destination.exists():
+            ledger = Ledger.load(destination, expected_head=expected_head)
+        else:
+            if expected_head is not None and expected_head != GENESIS_HASH:
+                raise IntegrityError("A new journal requires the genesis head checkpoint")
+            ledger = Ledger()
+        prior_head = ledger.head_hash
+        prior_count = len(ledger.records)
+        events, digest = load_events(event_path)
+        ledger.append_batch(events)
+        appended = len(ledger.records) - prior_count
+        report = {
+            "input_rows": len(events),
+            "appended_events": appended,
+            "reused_events": len(events) - appended,
+            "input_sha256": digest,
+            "previous_head": prior_head,
+            "ledger": ledger.summary(),
+        }
+        if appended:
+            ledger.save(destination)
+        return report

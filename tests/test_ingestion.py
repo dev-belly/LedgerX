@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -229,13 +233,74 @@ def test_snapshot_publication_failure_preserves_original_and_cleans_temporary_fi
     def failed_replace(source, destination):
         raise OSError("Synthetic publication failure")
 
-    monkeypatch.setattr("ledgerx.core.os.replace", failed_replace)
-    assert main(["ingest", str(journal), "--events", str(feed)]) == 2
+    with monkeypatch.context() as patch:
+        patch.setattr("ledgerx.core.os.replace", failed_replace)
+        assert main(["ingest", str(journal), "--events", str(feed)]) == 2
     output = capsys.readouterr()
     assert output.out == ""
     assert "Synthetic publication failure" in output.err
     assert journal.read_bytes() == before
     assert list(tmp_path.glob(".ledger.jsonl.*")) == []
+    assert ingest_journal(journal, feed)["appended_events"] == 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_overlapping_process_cannot_publish_from_the_same_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    journal = tmp_path / "journal.jsonl"
+    ledger = Ledger()
+    if existing:
+        ledger.append(funding("opening"))
+        ledger.save(journal)
+    initial_head = ledger.head_hash
+    first = tmp_path / "first.jsonl"
+    second = tmp_path / "second.jsonl"
+    row = event_rows()[0]
+    write_feed(first, [{**row, "event_id": "first", "amount": "75"}])
+    write_feed(second, [{**row, "event_id": "second", "amount": "25"}])
+    cli = [sys.executable, "-m", "ledgerx.cli", "ingest", str(journal), "--events", str(second)]
+
+    publishing = Event()
+    resume = Event()
+    save = Ledger.save
+
+    def hold_publication(ledger: Ledger, path: str | Path) -> None:
+        publishing.set()
+        assert resume.wait(20)
+        save(ledger, path)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as executor:
+        patch.setattr(Ledger, "save", hold_publication)
+        pending = executor.submit(ingest_journal, journal, first, expected_head=initial_head)
+        try:
+            assert publishing.wait(10)
+            conflict = subprocess.run(cli, capture_output=True, text=True, timeout=10)
+            assert conflict.returncode == 2
+            assert conflict.stdout == ""
+            assert "Another import is in progress" in conflict.stderr
+        finally:
+            resume.set()
+        first_head = pending.result(timeout=10)["ledger"]["head_hash"]
+
+    stale = subprocess.run(
+        [*cli, "--expected-head", initial_head], capture_output=True, text=True, timeout=10
+    )
+    assert stale.returncode == 2 and stale.stdout == ""
+    assert "checkpoint" in stale.stderr
+    retry = subprocess.run(
+        [*cli, "--expected-head", first_head],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    receipt = json.loads(retry.stdout)
+    assert receipt["appended_events"] == 1
+    assert receipt["previous_head"] == first_head
+    restored = Ledger.load(journal, expected_head=receipt["ledger"]["head_hash"])
+    assert [record.event.event_id for record in restored.records[-2:]] == ["first", "second"]
+    assert restored.summary()["cash"] == ("1100" if existing else "100")
 
 
 @pytest.mark.parametrize(
