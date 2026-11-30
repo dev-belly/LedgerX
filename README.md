@@ -87,9 +87,11 @@ memory posting and returns one original or new `JournalRecord` per input row.
 `append` and journal replay remain strict about duplicate IDs. The combined
 `ingest_journal` function stages a private ledger and atomically publishes its
 snapshot; input, accounting or publication failures produce no success output
-in the CLI. `--expected-head` optionally checks an independently retained
-pre-import checkpoint. These are local single-writer guarantees; the checkpoint
-does not lock the file between reading and replacing it.
+in the CLI. File intake uses a per-journal lock through replay and publication.
+CLI imports and workbenches sharing the same journal path report a busy journal
+if another import is in progress. A caller can retry after it finishes.
+`--expected-head` checks an independently retained pre-import checkpoint while
+holding that lock.
 
 ## Point-in-time portfolio marks
 
@@ -189,8 +191,8 @@ than trusting stored balances.
   valid chain unless an independent head checkpoint is supplied. Someone able
   to replace the entire file and checkpoint can forge both; use signed storage
   when adversarial tampering matters.
-- `save` atomically replaces a snapshot. It is a local research journal, not a
-  concurrent transaction service or production accounting system.
+- `save` atomically replaces a snapshot. Use `ingest_journal` for coordinated
+  local intake and save standalone snapshots to a separate path.
 
 ## Development
 
@@ -216,5 +218,6 @@ hash. The journal filter scans the 100 most recent entries. **Download snapshot*
 exports those entries and the current balances as JSON. Book equity uses
 historical cost. Expand the checkpoint panel for the full journal head and
 position cost bases.
-Keep one writer per journal: avoid running another workbench or the ingest CLI
-against that file while this process is serving it.
+Leave the adjacent `<journal>.ledgerx.lock` file in place while importers share
+the journal. After a busy response, wait for the active import to finish. If the
+head has changed, the workbench refreshes it and retains the draft for review.

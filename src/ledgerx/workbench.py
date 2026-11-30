@@ -10,7 +10,7 @@ from threading import Lock
 from typing import Any
 
 from ledgerx.core import Ledger, LedgerError
-from ledgerx.ingestion import ingest_journal
+from ledgerx.ingestion import JournalBusyError, ingest_journal
 
 
 def read_state(workspace: Path) -> dict[str, Any]:
@@ -91,6 +91,8 @@ def serve(workspace: Path, port: int) -> None:
                 with writer:
                     result = import_feed(workspace, **body)
                 self.send_json(200, result)
+            except JournalBusyError as exc:
+                self.send_json(409, {"error": str(exc)})
             except (LedgerError, OSError, ValueError, TypeError) as exc:
                 status = 422
                 self.send_json(status, {"error": str(exc)})
