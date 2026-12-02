@@ -103,17 +103,28 @@ def mark_to_market(
     as_of: datetime,
     *,
     max_age_seconds: int = 86_400,
+    replay_prefix: bool = False,
 ) -> dict[str, Any]:
     """Value open positions with available marks, without posting a journal event.
 
+    With replay_prefix, reconstruct balances through the inclusive cutoff and
+    include the source journal head and event count alongside the valuation.
     The result is a mid-price research estimate; no spread, liquidation fee,
     currency conversion or tradeability adjustment is implied.
     """
     cutoff = _utc(as_of, "as_of")
     if type(max_age_seconds) is not int or not 0 < max_age_seconds <= 365 * 86_400:
         raise LedgerError("max_age_seconds must be an integer from 1 to 31536000")
-    if ledger.records and ledger.records[-1].event.occurred_at > cutoff:
-        raise LedgerError("Journal contains an event after valuation cutoff")
+    source_head = ledger.head_hash
+    source_records = ledger.records
+    if source_records and source_records[-1].event.occurred_at > cutoff:
+        if not replay_prefix:
+            raise LedgerError("Journal contains an event after valuation cutoff")
+        ledger = Ledger()
+        for record in source_records:
+            if record.event.occurred_at > cutoff:
+                break
+            ledger.append(record.event)
     ledger.summary()  # Check the historical-cost accounting invariant first.
     cash = _units(ledger.balance("cash"), "cash", exact=True)
     contributed = -_units(ledger.balance("external_equity"), "contributions", exact=True)
@@ -162,7 +173,7 @@ def mark_to_market(
     unrealized = market - inventory
     if cash + market != contributed + realized + unrealized:
         raise LedgerError("Marked equity does not reconcile to contributions and P&L")
-    return {
+    report: dict[str, Any] = {
         "as_of": cutoff.isoformat().replace("+00:00", "Z"),
         "max_age_seconds": max_age_seconds,
         "basis": "available observed quote, mid-price estimate without liquidation costs",
@@ -177,3 +188,7 @@ def mark_to_market(
         "marked_equity": _money_text(cash + market),
         "positions": rows,
     }
+    if replay_prefix:
+        report["source_journal_head"] = source_head
+        report["source_events"] = len(source_records)
+    return report
