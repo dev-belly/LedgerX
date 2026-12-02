@@ -336,6 +336,36 @@ def test_available_quote_marks_reconcile_without_changing_journal() -> None:
     assert before == ledger.summary() and result["journal_head"] == ledger.head_hash
 
 
+def test_mark_replays_all_events_at_cutoff_and_values_the_open_position() -> None:
+    ledger = funded()
+    ledger.append(fill("first-buy", "buy", "2", "100"))
+    ledger.append(fill("second-buy", "buy", "1", "100"))
+    cutoff = T0 + timedelta(days=1)
+    quotes = [PriceQuote("ACME", cutoff, cutoff, Decimal("110"))]
+    expected = mark_to_market(ledger, quotes, cutoff)
+    assert expected["market_value"] == "330"
+    assert expected["marked_equity"] == "10030"
+    assert mark_to_market(ledger, quotes, cutoff, replay_prefix=True) == {
+        **expected,
+        "source_journal_head": expected["journal_head"],
+        "source_events": 3,
+    }
+
+    ledger.append(fill("later-close", "sell", "3", "120", days=2))
+    before = ledger.summary(), ledger.records
+    assert ledger.positions == {}
+    assert mark_to_market(ledger, quotes, cutoff, replay_prefix=True) == {
+        **expected,
+        "source_journal_head": ledger.head_hash,
+        "source_events": 4,
+    }
+    empty = mark_to_market(ledger, [], T0 - timedelta(microseconds=1), replay_prefix=True)
+    assert empty["journal_head"] == Ledger().head_hash
+    assert empty["events"] == 0 and empty["source_events"] == 4
+    assert empty["marked_equity"] == "0"
+    assert (ledger.summary(), ledger.records) == before
+
+
 def test_every_open_position_requires_a_mark_and_portfolio_values_sum() -> None:
     ledger = funded()
     ledger.append(fill("buy-a", "buy", "10", "100", "1"))
@@ -523,3 +553,41 @@ def test_cli_mark_matches_published_example_and_checks_head(tmp_path, capsys) ->
     assert actual == expected
     assert main(command[:-1] + ["0" * 64]) == 2
     assert "expected checkpoint" in capsys.readouterr().err
+
+
+def test_cli_historical_mark_checks_the_complete_journal_before_replay(tmp_path, capsys) -> None:
+    journal = tmp_path / "latest.jsonl"
+    assert main(["demo", "--out", str(journal)]) == 0
+    prefix_head = json.loads(capsys.readouterr().out)["head_hash"]
+    ledger = Ledger.load(journal)
+    ledger.append(fill("later-close", "sell", "6", "120", days=3))
+    ledger.save(journal)
+    original = journal.read_bytes()
+    command = [
+        "mark",
+        str(journal),
+        "--quotes",
+        "examples/demo_quotes.csv",
+        "--as-of",
+        "2024-01-05T01:00:00+08:00",
+    ]
+    assert main(command) == 2
+    result = capsys.readouterr()
+    assert not result.out and "after valuation cutoff" in result.err
+    assert main([*command, "--replay-prefix", "--expected-head", ledger.head_hash]) == 0
+    history = json.loads(capsys.readouterr().out)
+    expected = json.loads(Path("examples/valuation.json").read_text(encoding="utf-8"))
+    assert history == {**expected, "source_journal_head": ledger.head_hash, "source_events": 4}
+
+    assert main([*command, "--replay-prefix", "--expected-head", prefix_head]) == 2
+    result = capsys.readouterr()
+    assert not result.out and "expected checkpoint" in result.err
+    assert journal.read_bytes() == original
+
+    broken = tmp_path / "damaged-later-event.jsonl"
+    rows = original.splitlines(keepends=True)
+    damaged = {**json.loads(rows[-1]), "hash": "0" * 64}
+    broken.write_bytes(b"".join(rows[:-1]) + (json.dumps(damaged) + "\n").encode("utf-8"))
+    assert main(["mark", str(broken), *command[2:], "--replay-prefix"]) == 2
+    result = capsys.readouterr()
+    assert not result.out and "Invalid journal row 4" in result.err

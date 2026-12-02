@@ -120,11 +120,24 @@ The latest observed quote available by `--as-of` is used; revisions
 of one observation use the latest available version. Missing or older than
 `--max-age-seconds` (default 86,400) fails rather than silently using cost or a
 future price. A full journal with an event after the cutoff is rejected; use a
-verified journal prefix for an earlier valuation. The output includes selected
-quote timestamps, the journal head and SHA-256 of the quote CSV bytes. Use
-`--expected-head` with a separately saved checkpoint to detect journal
-truncation. The quote hash proves which file was read, not whether its prices
-are genuine.
+verified journal prefix or request a historical replay from the full journal.
+The output includes selected quote timestamps, the valuation journal head
+and SHA-256 of the quote CSV bytes. The quote digest identifies the input
+file. Price provenance depends on the source of those observations.
+
+### Reproduce a historical valuation after more events arrive
+
+```bash
+ledgerx mark journal.jsonl --quotes examples/demo_quotes.csv --as-of 2024-01-04T17:00:00Z --replay-prefix
+```
+
+The command verifies every row of the source journal and replays events through
+`--as-of`, including events at that exact instant. Quote availability and age
+use the same cutoff. `journal_head` and `events` identify the replayed prefix.
+`source_journal_head` and `source_events` identify the full journal. Pass the
+full journal's separately saved head to `--expected-head`. The journal stays
+read-only. Python callers can request the same replay with
+`mark_to_market(ledger, quotes, as_of, replay_prefix=True)`.
 
 The repository preserves LF line endings, including the published quote CSV,
 so its byte digest matches the example on Windows and Unix. External quote CSV

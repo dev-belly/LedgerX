@@ -68,7 +68,14 @@ def main(argv: list[str] | None = None) -> int:
     mark.add_argument("--quotes", type=Path, required=True)
     mark.add_argument("--as-of", type=datetime.fromisoformat, required=True)
     mark.add_argument("--max-age-seconds", type=int, default=86_400)
-    mark.add_argument("--expected-head", help="Check a separately saved journal head")
+    mark.add_argument(
+        "--expected-head", help="Check a separately saved checkpoint for the complete journal"
+    )
+    mark.add_argument(
+        "--replay-prefix",
+        action="store_true",
+        help="Replay the verified journal through the inclusive valuation cutoff",
+    )
     web = commands.add_parser("web", help="Open the local browser workbench")
     web.add_argument("journal", type=Path)
     web.add_argument("--port", type=int, default=8765)
@@ -102,7 +109,11 @@ def main(argv: list[str] | None = None) -> int:
             ledger = Ledger.load(args.journal, expected_head=args.expected_head)
             quotes, digest = load_quotes(args.quotes)
             report = mark_to_market(
-                ledger, quotes, args.as_of, max_age_seconds=args.max_age_seconds
+                ledger,
+                quotes,
+                args.as_of,
+                max_age_seconds=args.max_age_seconds,
+                replay_prefix=args.replay_prefix,
             )
             print(json.dumps({**report, "quotes_sha256": digest}, indent=2))
             return 0
