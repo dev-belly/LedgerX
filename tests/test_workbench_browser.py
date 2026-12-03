@@ -137,11 +137,28 @@ def test_import_retry_and_journal_detail(tmp_path):
         """)
         wait_until(lambda: run(message_script) == "windows.jsonl loaded for review.")
         assert run("return !document.querySelector('#submit').disabled")
+        run("""
+            const realFetch = window.fetch;
+            window.fetch = async (path, options) => {
+                const response = await realFetch(path, options);
+                if (path === "/api/change" && response.ok) {
+                    window.fetch = realFetch;
+                    await response.arrayBuffer();
+                    throw new TypeError("Import response was lost");
+                }
+                return response;
+            };
+        """)
+        run("document.querySelector('#submit').click()")
+        wait_until(lambda: run(message_script) == "Import response was lost")
+        assert run("return document.querySelector('#event-count').textContent") == "0"
+        original_journal = journal.read_bytes()
         run("document.querySelector('#submit').click()")
         wait_until(lambda: run("return document.querySelector('#event-count').textContent === '3'"))
         assert run("return document.querySelector('#book').textContent") == "$10,038.60"
         count_script = "return document.querySelector('#batch-count').textContent"
-        assert run(count_script) == "3 appended · 1 reused"
+        assert run(count_script) == "0 appended · 4 reused"
+        assert journal.read_bytes() == original_journal
         assert run("return document.querySelector('#feed-digest').textContent") == (
             hashlib.sha256(windows_feed.encode()).hexdigest()
         )
