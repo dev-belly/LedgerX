@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from ledgerx.core import CashEvent, FillEvent, Ledger, LedgerError
+from ledgerx.core import CashEvent, FillEvent, Ledger, LedgerError, _parse_timestamp
 from ledgerx.ingestion import ingest_journal
 from ledgerx.valuation import load_quotes, mark_to_market
 
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     mark = commands.add_parser("mark", help="Value a verified journal using separate USD quotes")
     mark.add_argument("journal", type=Path)
     mark.add_argument("--quotes", type=Path, required=True)
-    mark.add_argument("--as-of", type=datetime.fromisoformat, required=True)
+    mark.add_argument("--as-of", required=True)
     mark.add_argument("--max-age-seconds", type=int, default=86_400)
     mark.add_argument(
         "--expected-head", help="Check a separately saved checkpoint for the complete journal"
@@ -106,12 +106,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         if args.command == "mark":
+            cutoff = _parse_timestamp(args.as_of, "as_of")
             ledger = Ledger.load(args.journal, expected_head=args.expected_head)
             quotes, digest = load_quotes(args.quotes)
             report = mark_to_market(
                 ledger,
                 quotes,
-                args.as_of,
+                cutoff,
                 max_age_seconds=args.max_age_seconds,
                 replay_prefix=args.replay_prefix,
             )
