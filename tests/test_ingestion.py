@@ -17,6 +17,7 @@ from ledgerx import CashEvent, FillEvent, IntegrityError, Ledger, LedgerError, i
 from ledgerx.cli import demo, main
 from ledgerx.core import GENESIS_HASH
 from ledgerx.ingestion import load_events
+from ledgerx.workbench import import_feed
 
 T0 = datetime(2024, 1, 2, tzinfo=UTC)
 
@@ -170,6 +171,52 @@ def test_import_accepts_windows_feed_and_hashes_the_original_bytes(tmp_path) -> 
     retry = ingest_journal(journal, feed)
     assert retry["input_sha256"] == receipt["input_sha256"]
     assert retry["appended_events"] == 0
+
+
+def test_workbench_can_confirm_an_exact_committed_batch_using_its_original_head(tmp_path) -> None:
+    journal = tmp_path / "journal.jsonl"
+    feed = tmp_path / "events.jsonl"
+    rows = event_rows()
+    seed = Ledger()
+    seed.append(funding("fund-001", "10000"))
+    seed.save(journal)
+    write_feed(feed, [*rows, rows[1]])
+    first = import_feed(journal, feed.read_text(encoding="utf-8"), seed.head_hash)
+    before = journal.read_bytes()
+    assert first["appended_events"] == 2
+    assert first["reused_events"] == 2
+
+    with pytest.raises(IntegrityError, match="checkpoint"):
+        ingest_journal(journal, feed, expected_head=seed.head_hash)
+
+    write_feed(feed, [rows[0], {**rows[1], "price": "100.00"}, rows[2], rows[1]])
+    retry = import_feed(journal, feed.read_text(encoding="utf-8"), seed.head_hash)
+    assert retry["appended_events"] == 0
+    assert retry["reused_events"] == 4
+    assert retry["ledger"]["head_hash"] == first["ledger"]["head_hash"]
+    assert journal.read_bytes() == before
+
+    replacement = {**rows[1], "price": "101"}
+    for changed_rows in ([rows[0], replacement, rows[2]], [rows[0], rows[2], rows[1]], [rows[1]]):
+        write_feed(feed, changed_rows)
+        with pytest.raises(IntegrityError, match="checkpoint"):
+            import_feed(journal, feed.read_text(encoding="utf-8"), seed.head_hash)
+        assert journal.read_bytes() == before
+
+
+def test_workbench_rejects_the_old_head_when_another_batch_has_also_posted(tmp_path) -> None:
+    journal = tmp_path / "journal.jsonl"
+    feed = tmp_path / "events.jsonl"
+    write_feed(feed, event_rows())
+    text = feed.read_text(encoding="utf-8")
+    first = import_feed(journal, text, GENESIS_HASH)
+    new = {**event_rows()[0], "event_id": "next-fund", "occurred_at": "2024-01-06T00:00:00Z"}
+    write_feed(feed, [new])
+    ingest_journal(journal, feed, expected_head=first["ledger"]["head_hash"])
+    before = journal.read_bytes()
+    with pytest.raises(IntegrityError, match="checkpoint"):
+        import_feed(journal, text, GENESIS_HASH)
+    assert journal.read_bytes() == before
 
 
 def test_mixed_retry_and_new_fill_only_extends_history(tmp_path) -> None:

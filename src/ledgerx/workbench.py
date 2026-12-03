@@ -29,7 +29,9 @@ def import_feed(workspace: Path, feed: str, expected_head: str) -> dict[str, Any
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "events.jsonl"
         path.write_bytes(feed.encode("utf-8"))
-        return ingest_journal(workspace, path, expected_head=expected_head)
+        return ingest_journal(
+            workspace, path, expected_head=expected_head, allow_committed_retry=True
+        )
 
 
 def serve(workspace: Path, port: int) -> None:

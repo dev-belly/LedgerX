@@ -15,6 +15,7 @@ from ledgerx.core import (
     GENESIS_HASH,
     Event,
     IntegrityError,
+    JournalRecord,
     Ledger,
     LedgerError,
     _event_from_dict,
@@ -80,21 +81,46 @@ def load_events(path: str | Path) -> tuple[list[Event], str]:
     return events, hashlib.sha256(raw).hexdigest()
 
 
+def _matches_committed_retry(ledger: Ledger, events: list[Event], expected_head: str) -> bool:
+    records = ledger.records
+    prefix_length = (
+        0
+        if expected_head == GENESIS_HASH
+        else next((record.sequence for record in records if record.hash == expected_head), None)
+    )
+    if prefix_length is None:
+        return False
+    by_id = {record.event.event_id: record for record in records}
+    suffix: dict[str, JournalRecord] = {}
+    for event in events:
+        record = by_id.get(event.event_id)
+        if record is None or record.event != event:
+            return False
+        if record.sequence > prefix_length:
+            suffix[event.event_id] = record
+    return tuple(suffix.values()) == records[prefix_length:]
+
+
 def ingest_journal(
     journal_path: str | Path,
     event_path: str | Path,
     *,
     expected_head: str | None = None,
+    allow_committed_retry: bool = False,
 ) -> dict[str, Any]:
     """Verify, stage and publish a full batch; failed intake never publishes a prefix.
 
     The writer lock covers the head check and the full read-to-replace sequence.
     A fully repeated batch reuses the stored records without rewriting them.
+    The workbench can acknowledge a retry when the verified suffix after its
+    original checkpoint consists of exactly that batch's new events.
     """
     destination = Path(journal_path).resolve()
     with _journal_writer(destination):
         if destination.exists():
-            ledger = Ledger.load(destination, expected_head=expected_head)
+            ledger = Ledger.load(
+                destination, expected_head=None if allow_committed_retry else expected_head
+            )
         else:
             if expected_head is not None and expected_head != GENESIS_HASH:
                 raise IntegrityError("A new journal requires the genesis head checkpoint")
@@ -102,6 +128,11 @@ def ingest_journal(
         prior_head = ledger.head_hash
         prior_count = len(ledger.records)
         events, digest = load_events(event_path)
+        if expected_head is not None and prior_head != expected_head:
+            if not allow_committed_retry or not _matches_committed_retry(
+                ledger, events, expected_head
+            ):
+                raise IntegrityError("Journal head differs from expected checkpoint")
         ledger.append_batch(events)
         appended = len(ledger.records) - prior_count
         report = {
