@@ -23,6 +23,7 @@ from ledgerx.core import (
     LedgerError,
     _decimal,
     _money_text,
+    _parse_timestamp,
     _units,
 )
 
@@ -39,10 +40,7 @@ def _utc(value: datetime, label: str) -> datetime:
 
 
 def _timestamp(value: str, label: str) -> datetime:
-    try:
-        return _utc(datetime.fromisoformat(value.replace("Z", "+00:00")), label)
-    except ValueError as exc:
-        raise LedgerError(f"{label} must be an ISO 8601 timestamp with UTC offset") from exc
+    return _utc(_parse_timestamp(value, label), label)
 
 
 @dataclass(frozen=True)

@@ -41,6 +41,7 @@ _DECIMAL_CONTEXT = Context(
 )
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,31}\Z")
+_TIMEZONE_OFFSET = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
 
 
 class LedgerError(ValueError):
@@ -49,6 +50,20 @@ class LedgerError(ValueError):
 
 class IntegrityError(LedgerError):
     """A stored journal cannot be replayed exactly."""
+
+
+def _parse_timestamp(value: str, label: str) -> datetime:
+    message = f"{label} must be an ISO 8601 timestamp with UTC offset"
+    if not isinstance(value, str):
+        raise LedgerError(message)
+    # fromisoformat normalizes offsets such as +00:60 into a different instant.
+    offset = _TIMEZONE_OFFSET.search(value)
+    if offset and any(int(part) > 59 for part in offset.groups("0")):
+        raise LedgerError(f"{label} timezone offset minutes and seconds must be between 00 and 59")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise LedgerError(message) from exc
 
 
 def _decimal(value: Decimal | str | int, label: str, *, positive: bool = True) -> Decimal:
@@ -206,7 +221,7 @@ def _event_from_dict(data: Any) -> Event:
     )
     if kind not in {"cash", "fill"} or set(data) != expected:
         raise IntegrityError("Unknown event kind or unexpected event fields")
-    when = datetime.fromisoformat(data["occurred_at"].replace("Z", "+00:00"))
+    when = _parse_timestamp(data["occurred_at"], "occurred_at")
     if kind == "cash":
         return CashEvent(data["event_id"], when, data["direction"], data["amount"])
     return FillEvent(
