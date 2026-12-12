@@ -42,6 +42,8 @@ _DECIMAL_CONTEXT = Context(
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,31}\Z")
 _TIMEZONE_OFFSET = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
+_SUBMICROSECOND = re.compile(r"[.,][0-9]{6}0*[1-9]")
+_FRACTION_ONLY_OFFSET = re.compile(r"[+-]00(?::?00){0,2}[.,]0*[1-9][0-9]*\Z")
 
 
 class LedgerError(ValueError):
@@ -56,6 +58,13 @@ def _parse_timestamp(value: str, label: str) -> datetime:
     message = f"{label} must be an ISO 8601 timestamp with UTC offset"
     if not isinstance(value, str):
         raise LedgerError(message)
+    # fromisoformat truncates fractions in both the time and its UTC offset.
+    # Trailing zeros are exact, but discarded nonzero digits can move a cutoff.
+    if _SUBMICROSECOND.search(value):
+        raise LedgerError(f"{label} must be exactly representable at microsecond precision")
+    # With zero whole offset seconds, fromisoformat discards the entire fraction.
+    if _FRACTION_ONLY_OFFSET.search(value):
+        raise LedgerError(f"{label} timezone offset cannot be a fraction of a second alone")
     # fromisoformat normalizes offsets such as +00:60 into a different instant.
     offset = _TIMEZONE_OFFSET.search(value)
     if offset and any(int(part) > 59 for part in offset.groups("0")):
