@@ -113,6 +113,11 @@ def _money_text(units: int) -> str:
     return format(_money(units), "f").rstrip("0").rstrip(".") or "0"
 
 
+def _decimal_text(value: Decimal) -> str:
+    """Serialize a Decimal independently of the caller's context."""
+    return str(value).upper()
+
+
 def _identity(event_id: str, occurred_at: datetime) -> datetime:
     if not isinstance(event_id, str) or not _ID.fullmatch(event_id):
         raise LedgerError(
@@ -206,15 +211,20 @@ def _event_dict(event: Event) -> dict[str, str]:
         "occurred_at": event.occurred_at.isoformat().replace("+00:00", "Z"),
     }
     if isinstance(event, CashEvent):
-        return {**base, "kind": "cash", "direction": event.direction, "amount": str(event.amount)}
+        return {
+            **base,
+            "kind": "cash",
+            "direction": event.direction,
+            "amount": _decimal_text(event.amount),
+        }
     return {
         **base,
         "kind": "fill",
         "symbol": event.symbol,
         "side": event.side,
-        "quantity": str(event.quantity),
-        "price": str(event.price),
-        "fee": str(event.fee),
+        "quantity": _decimal_text(event.quantity),
+        "price": _decimal_text(event.price),
+        "fee": _decimal_text(event.fee),
     }
 
 
