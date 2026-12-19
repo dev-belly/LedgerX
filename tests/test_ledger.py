@@ -160,6 +160,20 @@ def test_accounting_replay_and_marks_ignore_decimal_traps_and_exponents(tmp_path
         assert context.prec == 2 and context.traps[Inexact]
 
 
+def test_journal_decimal_exponents_ignore_context_capitals(tmp_path) -> None:
+    journal = tmp_path / "journal.jsonl"
+    with localcontext() as context:
+        context.capitals = 0
+        ledger = Ledger()
+        ledger.append(CashEvent("fund", T0, "deposit", Decimal("1e-8")))
+        ledger.save(journal)
+        expected_head = ledger.head_hash
+
+    assert '"amount":"1E-8"' in journal.read_text(encoding="utf-8")
+    restored = Ledger.load(journal, expected_head=expected_head)
+    assert restored.summary()["cash"] == "0.00000001"
+
+
 @pytest.mark.parametrize("amount", ["1." + "0" * 140 + "1", "0." + "0" * 140 + "1"])
 def test_cash_and_fees_cannot_hide_subquantum_digits_beyond_working_precision(amount) -> None:
     with pytest.raises(LedgerError, match="multiple"):
@@ -591,3 +605,53 @@ def test_cli_historical_mark_checks_the_complete_journal_before_replay(tmp_path,
     assert main(["mark", str(broken), *command[2:], "--replay-prefix"]) == 2
     result = capsys.readouterr()
     assert not result.out and "Invalid journal row 4" in result.err
+
+
+def test_summary_and_mark_use_the_same_decimal_spelling_across_contexts() -> None:
+    ledger = funded()
+    ledger.append(fill("tiny", "buy", "1e-8", "1e8"))
+    now = T0 + timedelta(days=1)
+    quotes = [PriceQuote("ACME", now, now, Decimal("2e8"))]
+    with localcontext() as context:
+        context.capitals = 0
+        summary = ledger.summary()
+        marked = mark_to_market(ledger, quotes, now)
+        assert summary["positions"]["ACME"]["quantity"] == "1E-8"
+        assert marked["positions"]["ACME"]["price"] == "2E+8"
+        context.capitals = 1
+        assert ledger.summary() == summary
+        assert mark_to_market(ledger, quotes, now) == marked
+
+
+def test_quote_bom_changes_only_the_source_digest(tmp_path: Path) -> None:
+    path = tmp_path / "quotes.csv"
+    raw = (
+        b"symbol,observed_at,available_at,price\r\n"
+        b"ACME,2024-01-04T17:00:00Z,2024-01-04T17:00:00Z,130\r\n"
+    )
+    path.write_bytes(raw)
+    original, digest = load_quotes(path)
+    path.write_bytes(b"\xef\xbb\xbf" + raw)
+    actual, bom_digest = load_quotes(path)
+    assert actual == original
+    assert bom_digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert bom_digest != digest
+
+
+@pytest.mark.parametrize(
+    ("last_row", "error"),
+    [
+        ("ACME,missing", "Malformed quote CSV row 5"),
+        ("ACME,invalid,invalid,130", "Invalid quote CSV row 5"),
+    ],
+)
+def test_quote_rows_count_blank_and_multiline_records(tmp_path: Path, last_row, error) -> None:
+    path = tmp_path / "quotes.csv"
+    path.write_text(
+        "symbol,observed_at,available_at,price\n"
+        "\n"
+        'ACME,2024-01-04T17:00:00Z,2024-01-04T17:00:00Z,"130\n"\n' + last_row,
+        encoding="utf-8",
+    )
+    with pytest.raises(LedgerError, match=error):
+        load_quotes(path)

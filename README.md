@@ -115,7 +115,16 @@ P&L. No quote is inferred from a trade fill.
 
 Quotes must be finite, positive decimal prices for uppercase symbols, in the
 exact CSV schema `symbol,observed_at,available_at,price`. Timestamps need UTC
-offsets. Malformed CSV quoting fails with its input line number before valuation.
+offsets. Event, quote and cutoff timestamps must fit microsecond precision.
+Fractions in a time or offset require explicit seconds. Write half a minute
+as `17:30:30Z`, since `17:30.5Z` can be misread as `17:30:00.5Z`.
+For example, `.123456000Z` is exact, while `.123456001Z` is rejected to prevent
+a later quote from appearing available at `.123456Z`. Nonzero UTC offsets smaller
+than one second are unsupported.
+Quote CSV accepts UTF-8 with or without a leading BOM. The digest covers the
+original bytes, including the BOM and line endings. Blank lines are skipped.
+Invalid records report the physical line where they start, even after multiline
+fields. Malformed quoting reports the line where the parser detected it.
 The latest observed quote available by `--as-of` is used; revisions
 of one observation use the latest available version. Missing or older than
 `--max-age-seconds` (default 86,400) fails rather than silently using cost or a
