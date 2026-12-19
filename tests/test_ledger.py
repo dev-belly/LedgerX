@@ -650,8 +650,7 @@ def test_quote_rows_count_blank_and_multiline_records(tmp_path: Path, last_row, 
     path.write_text(
         "symbol,observed_at,available_at,price\n"
         "\n"
-        'ACME,2024-01-04T17:00:00Z,2024-01-04T17:00:00Z,"130\n"\n'
-        + last_row,
+        'ACME,2024-01-04T17:00:00Z,2024-01-04T17:00:00Z,"130\n"\n' + last_row,
         encoding="utf-8",
     )
     with pytest.raises(LedgerError, match=error):
