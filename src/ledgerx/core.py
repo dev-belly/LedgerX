@@ -42,6 +42,7 @@ _DECIMAL_CONTEXT = Context(
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,31}\Z")
 _TIMEZONE_OFFSET = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
+_SHORT_FRACTION = re.compile(r"(?<![0-9:])[0-9]{2}(?::?[0-9]{2})?[.,][0-9]")
 _SUBMICROSECOND = re.compile(r"[.,][0-9]{6}0*[1-9]")
 _FRACTION_ONLY_OFFSET = re.compile(r"[+-]00(?::?00){0,2}[.,]0*[1-9][0-9]*\Z")
 
@@ -62,6 +63,10 @@ def _parse_timestamp(value: str, label: str) -> datetime:
     # Trailing zeros are exact, but discarded nonzero digits can move a cutoff.
     if _SUBMICROSECOND.search(value):
         raise LedgerError(f"{label} must be exactly representable at microsecond precision")
+    # fromisoformat reads 17:30.5 as 17:30:00.5, not a half-minute.
+    # The same ambiguity applies to shortened numeric offsets.
+    if _SHORT_FRACTION.search(value):
+        raise LedgerError(f"{label} fractions require explicit seconds in time and timezone offset")
     # With zero whole offset seconds, fromisoformat discards the entire fraction.
     if _FRACTION_ONLY_OFFSET.search(value):
         raise LedgerError(f"{label} timezone offset cannot be a fraction of a second alone")

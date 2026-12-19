@@ -116,6 +116,8 @@ P&L. No quote is inferred from a trade fill.
 Quotes must be finite, positive decimal prices for uppercase symbols, in the
 exact CSV schema `symbol,observed_at,available_at,price`. Timestamps need UTC
 offsets. Event, quote and cutoff timestamps must fit microsecond precision.
+Fractions in a time or offset require explicit seconds. Write half a minute
+as `17:30:30Z`, since `17:30.5Z` can be misread as `17:30:00.5Z`.
 For example, `.123456000Z` is exact, while `.123456001Z` is rejected to prevent
 a later quote from appearing available at `.123456Z`. Nonzero UTC offsets smaller
 than one second are unsupported.

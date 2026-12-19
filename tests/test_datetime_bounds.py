@@ -49,6 +49,11 @@ def test_representable_utc_boundaries_remain_valid(text, expected) -> None:
         ("20240104T170000,00000001+0000", "microsecond"),
         ("2024-01-04T17:00:00+01:00:00.0000001", "microsecond"),
         ("2024-01-04T17:00:00-00:00:00.000001", "timezone offset"),
+        ("2024-01-04T17.5Z", "explicit seconds"),
+        ("2024-01-04T17:30.5+00:00", "explicit seconds"),
+        ("20240104T1730,5Z", "explicit seconds"),
+        ("2024-01-04T17:30:00+01:30.5", "explicit seconds"),
+        ("20240104T173000.5-0130,5", "explicit seconds"),
     ],
 )
 def test_cli_mark_reports_invalid_cutoff_without_output_or_journal_changes(
