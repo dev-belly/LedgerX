@@ -454,7 +454,7 @@ class Ledger:
             "book_equity": _money_text(cash + inventory),
             "positions": {
                 symbol: {
-                    "quantity": str(pos.quantity),
+                    "quantity": _decimal_text(pos.quantity),
                     "cost_basis": _money_text(pos.cost_units),
                 }
                 for symbol, pos in sorted(self._positions.items())

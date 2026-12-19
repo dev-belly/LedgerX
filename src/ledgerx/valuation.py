@@ -22,6 +22,7 @@ from ledgerx.core import (
     Ledger,
     LedgerError,
     _decimal,
+    _decimal_text,
     _money_text,
     _parse_timestamp,
     _units,
@@ -70,26 +71,34 @@ def load_quotes(path: str | Path) -> tuple[list[PriceQuote], str]:
     """Read one strict CSV byte snapshot and return its SHA-256 provenance."""
     raw = Path(path).read_bytes()
     try:
-        reader = csv.DictReader(io.StringIO(raw.decode("utf-8"), newline=""), strict=True)
-        if reader.fieldnames != list(QUOTE_COLUMNS):
+        reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        if next(reader, None) != list(QUOTE_COLUMNS):
             raise LedgerError("Quote CSV needs symbol,observed_at,available_at,price headers")
         quotes: list[PriceQuote] = []
-        for line_no, row in enumerate(reader, 2):
-            if set(row) != set(QUOTE_COLUMNS) or any(value is None for value in row.values()):
+        while True:
+            # Read the physical start before consuming a possibly multiline record.
+            line_no = reader.line_num + 1
+            fields = next(reader, None)
+            if fields is None:
+                break
+            if not fields:
+                continue
+            if len(fields) != len(QUOTE_COLUMNS):
                 raise LedgerError(f"Malformed quote CSV row {line_no}")
+            symbol, observed, available, price = fields
             try:
                 quotes.append(
                     PriceQuote(
-                        row["symbol"],
-                        _timestamp(row["observed_at"], "observed_at"),
-                        _timestamp(row["available_at"], "available_at"),
-                        Decimal(row["price"]),
+                        symbol,
+                        _timestamp(observed, "observed_at"),
+                        _timestamp(available, "available_at"),
+                        Decimal(price),
                     )
                 )
             except (ValueError, TypeError, InvalidOperation) as exc:
                 raise LedgerError(f"Invalid quote CSV row {line_no}: {exc}") from exc
     except csv.Error as exc:
-        raise LedgerError(f"Malformed quote CSV at line {reader.reader.line_num}: {exc}") from exc
+        raise LedgerError(f"Malformed quote CSV at line {reader.line_num}: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise LedgerError("Quote CSV must be UTF-8") from exc
     return quotes, hashlib.sha256(raw).hexdigest()
@@ -160,11 +169,11 @@ def mark_to_market(
         market += value_units
         inventory += cost_units
         rows[symbol] = {
-            "quantity": str(position.quantity),
+            "quantity": _decimal_text(position.quantity),
             "cost_basis": _money_text(cost_units),
             "market_value": _money_text(value_units),
             "unrealized_pnl": _money_text(value_units - cost_units),
-            "price": str(selected.price),
+            "price": _decimal_text(selected.price),
             "observed_at": selected.observed_at.isoformat().replace("+00:00", "Z"),
             "available_at": selected.available_at.isoformat().replace("+00:00", "Z"),
         }
