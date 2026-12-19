@@ -42,6 +42,9 @@ _DECIMAL_CONTEXT = Context(
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9._-]{0,31}\Z")
 _TIMEZONE_OFFSET = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
+_SHORT_FRACTION = re.compile(r"(?<![0-9:])[0-9]{2}(?::?[0-9]{2})?[.,][0-9]")
+_SUBMICROSECOND = re.compile(r"[.,][0-9]{6}0*[1-9]")
+_FRACTION_ONLY_OFFSET = re.compile(r"[+-]00(?::?00){0,2}[.,]0*[1-9][0-9]*\Z")
 
 
 class LedgerError(ValueError):
@@ -56,6 +59,17 @@ def _parse_timestamp(value: str, label: str) -> datetime:
     message = f"{label} must be an ISO 8601 timestamp with UTC offset"
     if not isinstance(value, str):
         raise LedgerError(message)
+    # fromisoformat truncates fractions in both the time and its UTC offset.
+    # Trailing zeros are exact, but discarded nonzero digits can move a cutoff.
+    if _SUBMICROSECOND.search(value):
+        raise LedgerError(f"{label} must be exactly representable at microsecond precision")
+    # fromisoformat reads 17:30.5 as 17:30:00.5, not a half-minute.
+    # The same ambiguity applies to shortened numeric offsets.
+    if _SHORT_FRACTION.search(value):
+        raise LedgerError(f"{label} fractions require explicit seconds in time and timezone offset")
+    # With zero whole offset seconds, fromisoformat discards the entire fraction.
+    if _FRACTION_ONLY_OFFSET.search(value):
+        raise LedgerError(f"{label} timezone offset cannot be a fraction of a second alone")
     # fromisoformat normalizes offsets such as +00:60 into a different instant.
     offset = _TIMEZONE_OFFSET.search(value)
     if offset and any(int(part) > 59 for part in offset.groups("0")):
@@ -102,6 +116,11 @@ def _money(units: int) -> Decimal:
 
 def _money_text(units: int) -> str:
     return format(_money(units), "f").rstrip("0").rstrip(".") or "0"
+
+
+def _decimal_text(value: Decimal) -> str:
+    """Serialize a Decimal independently of the caller's context."""
+    return str(value).upper()
 
 
 def _identity(event_id: str, occurred_at: datetime) -> datetime:
@@ -197,15 +216,20 @@ def _event_dict(event: Event) -> dict[str, str]:
         "occurred_at": event.occurred_at.isoformat().replace("+00:00", "Z"),
     }
     if isinstance(event, CashEvent):
-        return {**base, "kind": "cash", "direction": event.direction, "amount": str(event.amount)}
+        return {
+            **base,
+            "kind": "cash",
+            "direction": event.direction,
+            "amount": _decimal_text(event.amount),
+        }
     return {
         **base,
         "kind": "fill",
         "symbol": event.symbol,
         "side": event.side,
-        "quantity": str(event.quantity),
-        "price": str(event.price),
-        "fee": str(event.fee),
+        "quantity": _decimal_text(event.quantity),
+        "price": _decimal_text(event.price),
+        "fee": _decimal_text(event.fee),
     }
 
 

@@ -160,6 +160,20 @@ def test_accounting_replay_and_marks_ignore_decimal_traps_and_exponents(tmp_path
         assert context.prec == 2 and context.traps[Inexact]
 
 
+def test_journal_decimal_exponents_ignore_context_capitals(tmp_path) -> None:
+    journal = tmp_path / "journal.jsonl"
+    with localcontext() as context:
+        context.capitals = 0
+        ledger = Ledger()
+        ledger.append(CashEvent("fund", T0, "deposit", Decimal("1e-8")))
+        ledger.save(journal)
+        expected_head = ledger.head_hash
+
+    assert '"amount":"1E-8"' in journal.read_text(encoding="utf-8")
+    restored = Ledger.load(journal, expected_head=expected_head)
+    assert restored.summary()["cash"] == "0.00000001"
+
+
 @pytest.mark.parametrize("amount", ["1." + "0" * 140 + "1", "0." + "0" * 140 + "1"])
 def test_cash_and_fees_cannot_hide_subquantum_digits_beyond_working_precision(amount) -> None:
     with pytest.raises(LedgerError, match="multiple"):
